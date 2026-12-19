@@ -19,19 +19,27 @@ jobs:
             [ -e "$f" ] && unzip -o "$f"
           done
 
-      - name: Update Fabric Loom & 1.21.11 Versions
+      - name: Update Gradle, Fabric Loom & 1.21.11 Versions
         run: |
           BUILD_FILE=$(find . -name "build.gradle" | head -n 1)
           PROJECT_DIR=$(dirname "$BUILD_FILE")
           cd "$PROJECT_DIR"
           python3 - << 'EOF'
-          import json, re, urllib.request, xml.etree.ElementTree as ET
+          import json, os, re, urllib.request, xml.etree.ElementTree as ET
 
           def fetch_json(url):
               req = urllib.request.Request(url, headers={"User-Agent": "LightLOD-Build/1.0"})
               return json.loads(urllib.request.urlopen(req).read().decode())
 
-          # 1. Perbarui Fabric Loom ke rilis terbaru
+          # 1. Ambil nomor versi Gradle stabil terbaru yang valid
+          try:
+              gradle_ver = fetch_json("https://services.gradle.org/versions/current")["version"]
+          except Exception:
+              gradle_ver = "9.9.0"
+          with open(os.environ["GITHUB_ENV"], "a") as env_file:
+              env_file.write(f"GRADLE_VER={gradle_ver}\n")
+
+          # 2. Perbarui Fabric Loom ke rilis terbaru
           xml_bytes = urllib.request.urlopen("https://maven.fabricmc.net/net/fabricmc/fabric-loom/maven-metadata.xml").read()
           loom_ver = ET.fromstring(xml_bytes).findtext("./versioning/release")
           with open("build.gradle", "r") as f:
@@ -40,7 +48,7 @@ jobs:
           with open("build.gradle", "w") as f:
               f.write(bg)
 
-          # 2. Cocokkan Yarn, Loader, dan Fabric API untuk 1.21.11
+          # 3. Cocokkan Yarn, Loader, dan Fabric API untuk 1.21.11
           yarn_ver = fetch_json("https://meta.fabricmc.net/v2/versions/yarn/1.21.11")[0]["version"]
           loader_ver = fetch_json("https://meta.fabricmc.net/v2/versions/loader")[0]["version"]
           fapi_ver = fetch_json("https://api.modrinth.com/v2/project/P7dR8mSH/version?game_versions=%5B%221.21.11%22%5D&loaders=%5B%22fabric%22%5D")[0]["version_number"]
@@ -52,7 +60,7 @@ jobs:
           gp = re.sub(r"fabric_version=.*", f"fabric_version={fapi_ver}", gp)
           with open("gradle.properties", "w") as f:
               f.write(gp)
-          print(f"Updated -> Loom: {loom_ver}, Yarn: {yarn_ver}, Loader: {loader_ver}, FabricAPI: {fapi_ver}")
+          print(f"Updated -> Gradle: {gradle_ver}, Loom: {loom_ver}, Yarn: {yarn_ver}, Loader: {loader_ver}, FabricAPI: {fapi_ver}")
           EOF
 
       - name: Setup Java 21
@@ -64,7 +72,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 'latest'
+          gradle-version: ${{ env.GRADLE_VER }}
 
       - name: Build Mod with Gradle
         run: |
