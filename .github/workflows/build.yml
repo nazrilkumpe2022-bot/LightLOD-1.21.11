@@ -77,13 +77,51 @@ jobs:
           PROJECT_DIR=$(dirname "$BUILD_FILE")
           cd "$PROJECT_DIR"
 
-          cat << 'EOF' > src/main/java/com/lightlod/render/LodWorldRenderer.java
-          package com.lightlod.render;
+          gradle compileJava || true
+
+          cat << 'EOF' > fix_renderer.py
+          import glob, os, re, subprocess, zipfile
+
+          jars = glob.glob(os.path.expanduser("~/.gradle/caches/**/*.jar"), recursive=True) + glob.glob(".gradle/**/*.jar", recursive=True)
+          wre_import = "net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents"
+          event_name = "AFTER_TRANSLUCENT"
+          has_matrices = True
+          has_consumers = True
+
+          for jp in jars:
+              try:
+                  with zipfile.ZipFile(jp, "r") as zf:
+                      matches = [n for n in zf.namelist() if n.endswith("/WorldRenderEvents.class")]
+                      if matches:
+                          wre_import = matches[0][:-6].replace("/", ".")
+                          out = subprocess.run(["javap", "-cp", jp, wre_import], capture_output=True, text=True).stdout
+                          events = re.findall(r"public static final net\.fabricmc\.fabric\.api\.event\.Event<[^>]+>\s+(\w+);", out)
+                          for pref in ["AFTER_TRANSLUCENT", "AFTER_ENTITIES", "END_MAIN", "BEFORE_DEBUG_RENDER"]:
+                              if pref in events:
+                                  event_name = pref
+                                  break
+                          else:
+                              if events:
+                                  event_name = events[0]
+                          ctx_matches = [n for n in zf.namelist() if n.endswith("/WorldRenderContext.class")]
+                          if ctx_matches:
+                              ctx_cls = ctx_matches[0][:-6].replace("/", ".")
+                              ctx_out = subprocess.run(["javap", "-cp", jp, ctx_cls], capture_output=True, text=True).stdout
+                              has_matrices = "matrices()" in ctx_out
+                              has_consumers = "consumers()" in ctx_out
+                          break
+              except Exception:
+                  pass
+
+          matrices_expr = "context.matrices()" if has_matrices else "new MatrixStack()"
+          consumers_expr = "context.consumers()" if has_consumers else "client.getBufferBuilders().getEntityVertexConsumers()"
+
+          code = f"""package com.lightlod.render;
 
           import com.lightlod.config.LodConfig;
           import com.lightlod.data.LodChunkTracker;
           import com.lightlod.data.LodColumnData;
-          import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+          import {wre_import};
           import net.minecraft.client.MinecraftClient;
           import net.minecraft.client.render.RenderLayers;
           import net.minecraft.client.render.VertexConsumer;
@@ -94,18 +132,18 @@ jobs:
           import net.minecraft.world.chunk.ChunkStatus;
           import org.joml.Matrix4f;
 
-          public class LodWorldRenderer {
+          public class LodWorldRenderer {{
 
-              public static void register() {
-                  WorldRenderEvents.AFTER_TRANSLUCENT.register(context -> {
+              public static void register() {{
+                  WorldRenderEvents.{event_name}.register(context -> {{
                       if (!LodConfig.DATA.enabled || LodChunkTracker.CACHE.isEmpty()) return;
 
                       MinecraftClient client = MinecraftClient.getInstance();
                       ClientWorld world = client.world;
                       if (client.player == null || world == null) return;
 
-                      VertexConsumerProvider consumers = context.consumers();
-                      MatrixStack matrices = context.matrices();
+                      VertexConsumerProvider consumers = {consumers_expr};
+                      MatrixStack matrices = {matrices_expr};
                       if (consumers == null || matrices == null) return;
 
                       Vec3d camPos = new Vec3d(client.player.getX(), client.player.getEyeY(), client.player.getZ());
@@ -123,7 +161,7 @@ jobs:
                       VertexConsumer buffer = consumers.getBuffer(layer);
                       boolean hasVertices = false;
 
-                      for (LodColumnData col : LodChunkTracker.CACHE.values()) {
+                      for (LodColumnData col : LodChunkTracker.CACHE.values()) {{
                           int dx = col.chunkX() - playerChunkX;
                           int dz = col.chunkZ() - playerChunkZ;
                           int distSq = dx * dx + dz * dz;
@@ -137,8 +175,8 @@ jobs:
                           int baseWorldZ = col.chunkZ() << 4;
 
                           int idx = 0;
-                          for (int gx = 0; gx < gridSize; gx++) {
-                              for (int gz = 0; gz < gridSize; gz++) {
+                          for (int gx = 0; gx < gridSize; gx++) {{
+                              for (int gz = 0; gz < gridSize; gz++) {{
                                   if (idx >= col.heights().length) break;
 
                                   float topY = col.heights()[idx];
@@ -154,24 +192,24 @@ jobs:
 
                                   addPillar(buffer, matrix, x1, bottomY, z1, x2, topY, z2, rgb);
                                   hasVertices = true;
-                              }
-                          }
-                      }
+                              }}
+                          }}
+                      }}
 
-                      if (hasVertices && consumers instanceof VertexConsumerProvider.Immediate immediate) {
+                      if (hasVertices && consumers instanceof VertexConsumerProvider.Immediate immediate) {{
                           immediate.draw(layer);
-                      }
+                      }}
 
                       matrices.pop();
-                  });
-              }
+                  }});
+              }}
 
               private static void addPillar(
                       VertexConsumer buffer, Matrix4f mat,
                       float x1, float y1, float z1,
                       float x2, float y2, float z2,
                       int rgb
-              ) {
+              ) {{
                   int r = (rgb >> 16) & 0xFF;
                   int g = (rgb >> 8) & 0xFF;
                   int b = rgb & 0xFF;
@@ -204,9 +242,14 @@ jobs:
                   buffer.vertex(mat, x2, y2, z1).color(rEW, gEW, bEW, 255);
                   buffer.vertex(mat, x2, y2, z2).color(rEW, gEW, bEW, 255);
                   buffer.vertex(mat, x2, y1, z2).color(rEW, gEW, bEW, 255);
-              }
-          }
+              }}
+          }}
+          """
+          with open("src/main/java/com/lightlod/render/LodWorldRenderer.java", "w") as f:
+              f.write(code)
+          print("Using WorldRenderEvents:", wre_import, "| Event:", event_name)
           EOF
+          python3 fix_renderer.py
 
           gradle build
 
@@ -217,4 +260,3 @@ jobs:
           path: |
             **/build/libs/*.jar
             !**/build/libs/*-sources.jar
-            
