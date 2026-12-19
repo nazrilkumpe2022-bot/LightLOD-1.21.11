@@ -31,7 +31,7 @@ jobs:
               req = urllib.request.Request(url, headers={"User-Agent": "LightLOD-Build/1.0"})
               return json.loads(urllib.request.urlopen(req).read().decode())
 
-          # 1. Perbarui Fabric Loom ke rilis terbaru (mendukung Unpick 1.21.11)
+          # 1. Perbarui Fabric Loom ke rilis terbaru
           xml_bytes = urllib.request.urlopen("https://maven.fabricmc.net/net/fabricmc/fabric-loom/maven-metadata.xml").read()
           loom_ver = ET.fromstring(xml_bytes).findtext("./versioning/release")
           with open("build.gradle", "r") as f:
@@ -64,7 +64,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.14'
+          gradle-version: 'latest'
 
       - name: Build Mod with Gradle
         run: |
