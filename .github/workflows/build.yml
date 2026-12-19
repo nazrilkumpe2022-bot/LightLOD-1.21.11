@@ -77,7 +77,6 @@ jobs:
           PROJECT_DIR=$(dirname "$BUILD_FILE")
           cd "$PROJECT_DIR"
 
-          # Unduh & petakan kelas Minecraft 1.21.11 ke cache Loom
           gradle compileJava || true
 
           cat << 'EOF' > fix_renderer.py
@@ -91,24 +90,30 @@ jobs:
               return res.stdout if res.returncode == 0 else ""
 
           ctx_info = inspect_class("net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext")
+          cam_info = inspect_class("net.minecraft.client.render.Camera")
+          cm_info = inspect_class("net.minecraft.client.world.ClientChunkManager")
           rl_old = inspect_class("net.minecraft.client.render.RenderLayer")
           rl_new = inspect_class("net.minecraft.client.render.RenderLayers")
 
-          # Tentukan getter MatrixStack pada WorldRenderContext 1.21.11
-          if "matrices()" in ctx_info:
-              matrix_expr = "context.matrices()"
-          elif "matrixStack()" in ctx_info:
-              matrix_expr = "context.matrixStack()"
+          # 1. Posisi kamera di 1.21.11
+          if "getCameraPos()" in cam_info:
+              cam_expr = "client.gameRenderer.getCamera().getCameraPos()"
+          elif "getPos()" in cam_info:
+              cam_expr = "client.gameRenderer.getCamera().getPos()"
           else:
-              matrix_expr = "new MatrixStack()"
+              cam_expr = "new Vec3d(client.player.getX(), client.player.getEyeY(), client.player.getZ())"
 
-          # Tentukan VertexConsumerProvider
-          if "consumers()" in ctx_info:
-              consumers_expr = "context.consumers()"
+          # 2. MatrixStack & Consumers
+          matrix_expr = "context.matrices()" if "matrices()" in ctx_info else ("context.matrixStack()" if "matrixStack()" in ctx_info else "new MatrixStack()")
+          consumers_expr = "context.consumers()" if "consumers()" in ctx_info else "client.getBufferBuilders().getEntityVertexConsumers()"
+
+          # 3. Cek chunk aktif
+          if "isChunkLoaded(int, int)" in cm_info:
+              loaded_expr = "world.getChunkManager().isChunkLoaded(col.chunkX(), col.chunkZ())"
           else:
-              consumers_expr = "client.getBufferBuilders().getEntityVertexConsumers()"
+              loaded_expr = "world.getChunk(col.chunkX(), col.chunkZ(), net.minecraft.world.chunk.ChunkStatus.FULL, false) != null"
 
-          # Tentukan RenderLayer quad berwarna yang tersedia di 1.21.11
+          # 4. RenderLayer / RenderLayers di 1.21.11
           extra_import = ""
           if "debugQuads()" in rl_new:
               extra_import = "import net.minecraft.client.render.RenderLayers;\n"
@@ -133,7 +138,6 @@ jobs:
           import com.lightlod.data.LodColumnData;
           import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
           import net.minecraft.client.MinecraftClient;
-          import net.minecraft.client.render.RenderLayer;
           {extra_import}import net.minecraft.client.render.VertexConsumer;
           import net.minecraft.client.render.VertexConsumerProvider;
           import net.minecraft.client.util.math.MatrixStack;
@@ -155,7 +159,7 @@ jobs:
                       MatrixStack matrices = {matrix_expr};
                       if (consumers == null || matrices == null) return;
 
-                      Vec3d camPos = client.gameRenderer.getCamera().getPos();
+                      Vec3d camPos = {cam_expr};
                       int playerChunkX = ((int) Math.floor(camPos.x)) >> 4;
                       int playerChunkZ = ((int) Math.floor(camPos.z)) >> 4;
                       int maxRadius = LodConfig.DATA.maxLodChunkRadius;
@@ -166,7 +170,7 @@ jobs:
                       matrices.translate(-camPos.x, -camPos.y, -camPos.z);
                       Matrix4f matrix = matrices.peek().getPositionMatrix();
 
-                      RenderLayer layer = {layer_expr};
+                      var layer = {layer_expr};
                       VertexConsumer buffer = consumers.getBuffer(layer);
                       boolean hasVertices = false;
 
@@ -176,7 +180,7 @@ jobs:
                           int distSq = dx * dx + dz * dz;
 
                           if (distSq > maxRadiusSq) continue;
-                          if (world.getChunkManager().isChunkLoaded(col.chunkX(), col.chunkZ())) continue;
+                          if ({loaded_expr}) continue;
 
                           int step = col.step();
                           int gridSize = 16 / step;
@@ -256,7 +260,7 @@ jobs:
           """
           with open("src/main/java/com/lightlod/render/LodWorldRenderer.java", "w") as f:
               f.write(code)
-          print("Adapted LodWorldRenderer using:", layer_expr, matrix_expr, consumers_expr)
+          print("Adapted LodWorldRenderer -> Cam:", cam_expr, "| Layer:", layer_expr, "| Chunk:", loaded_expr)
           EOF
           python3 fix_renderer.py
 
